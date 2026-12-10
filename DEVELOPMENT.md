@@ -518,6 +518,7 @@ PDF 当前支持打开、进度保存、书签、当前位置笔记、反 L 点�
 - `reader/tts/OpenAiTtsBackend.kt`：OpenAI 兼容的两类接口（`/audio/speech`、`/chat/completions`）。
 - `reader/tts/EdgeTtsBackend.kt`、`EdgeSpeech.kt`、`EdgeTtsToken.kt`：微软 Edge 的在线语音（免费、不要 Key）。
 - `reader/tts/TtsAudioPlayer.kt`、`TtsAudioFocus.kt`：播内存里的 MP3、申请音频焦点。
+- `reader/tts/TtsApiText.kt`：送给 OpenAI 那一类接口的文本先过一遍（全角折 ASCII、中文标点换成模型认得的写法、装饰性符号换成空格）。
 - `reader/tts/TtsEngine.kt`：`TtsRequestFormat`、`TtsService`、`TtsPresets`（MiMo / OpenAI / Edge 的预置地址、模型、音色）。
 - `reader/tts/TtsEngines.kt`：按服务造引擎、判断当前网络能不能用在线服务。
 - `reader/tts/TtsHttp.kt`：请求拼装、模型与音色清单、错误文案。
@@ -537,11 +538,14 @@ PDF 当前支持打开、进度保存、书签、当前位置笔记、反 L 点�
 
 - 逐句队列、高亮/翻页、定时停止、音频焦点、浮动控制栏都在 ViewModel 与面板这一层，换引擎不影响；引擎只管「给一句文本 → 拿到一段音频字节」。
 - 内置引擎直接播；在线引擎把 MP3 字节交给 `TtsAudioPlayer`（`MediaPlayer` 播内存字节），不落盘、不占阅读缓存。
+- 「这一句念完了」怎么判定：正常是 `onCompletion`；但 Edge 那种没有长度信息的 MP3 流（`audio-24khz-48kbitrate-mono-mp3`）播完之后 `MediaPlayer` 常常给的是 `onError`，声音其实整句都念完了。所以 `onError` 在「已经出声过」的情况下按念完处理，只有还没出声才算失败；两个回调都没来的机型用轮询兜底（连续几次问到「没在播」就定论，见 `TtsAudioPlayer` 的 `endWatcher`）。这条是「Edge 念完一句就换成内置语音」的直接原因：以前那个报错被当成失败，`LocalReaderViewModel` 就把整次朗读换成了手机内置。
+- 换内置的判断在 `LocalReaderViewModel.startTtsBackend()`：一句失败先按「这句重来一次」处理（`TTS_SENTENCE_RETRY_LIMIT`），连着到第二次才退回内置，并且一次朗读里只退一次。偶发一次网络抖动不该把整次朗读的语音换掉。
+- 送给 OpenAI 那一类接口的文本先过 `TtsApiText.prepare()`：全角字符（含全角数字字母）折成 ASCII，中文标点换成模型认得的写法（`。`→`.`、`，、`→`,`、`！？`→`!?`、`……`与破折号→`,`），引号书名号括号这类装饰换成空格，认不出的符号一律换成空格。这类模型会把不认得的符号念出声（「读叹号和问号，发出很奇怪的声音」就是这么来的）。只有标点、没有字的一句在 `splitTtsText()` 里就不进队列（「……」「——」这种），引擎那层再兜一次（`OpenAiTtsBackend.speak()` 遇到空的直接把这句算念完）。内置和 Edge 不做这些替换：它们自带中文语音前端，语气靠这些标点。
 - 在线引擎会预取下一句（只留一条），语速 / 音调 / 音色变了就把预取丢掉。
 - Edge 只走 WebSocket：消息头先 `Path:speech.config`（`audio-24khz-48kbitrate-mono-mp3`）再 `Path:ssml`；二进制帧前两个字节（大端）是头长度，取 `Path:audio` 之后的字节拼起来，收到 `Path:turn.end` 结束。要带 `Sec-MS-GEC` v2 令牌（`EdgeTtsToken`：按 5 分钟取整的 Windows 时间戳 + 固定客户端标识，做改过初值的 SHA-256 再套一层 CS64），音色列表用 `…/voices/list?trustedclienttoken=…`，不需要令牌。
 - 服务没有调音色的参数时 `supportsPitch = false`，朗读面板隐藏「音调」滑杆（OpenAI 那两类没有音调参数；Edge 用 SSML `<prosody>`，语速和音调都能调）。
 - 模型和音色优先从服务读（`/models`、`/audio/voices`、`/voices`；Edge 用它的 voices/list，只留 Status=GA 的中文与 en-US），读不到就用 `TtsPresets` 的预置；界面上既能自己填也能从列表选。
-- 网络条件不满足（默认「只在 Wi-Fi 下用在线服务」）或在线那套起不来、读不出声：自动退回手机内置，一次朗读里只退一次，并把原因显示在面板上。
+- 网络条件不满足（默认「只在 Wi-Fi 下用在线服务」）或在线那套起不来、读不出声：自动退回手机内置，一次朗读里只退一次，并把原因显示在面板上。「读不出声」先按重试那一句算（见上面几条），到第二次才算这套服务不行。
 
 TTS 持久化设置：
 

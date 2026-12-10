@@ -17,6 +17,9 @@ import kotlinx.coroutines.withContext
  *
  * 一句一句取音频，取到就播；同时提前取好下一句，不然每句之间都会空一下。
  * 音频只在内存里，不写文件。
+ *
+ * 送出去的文本先过 [TtsApiText.prepare]：这类模型会把 ！？……——、「」这类符号念出声，
+ * 听着就是怪声；只有符号、没有字的一句（「……」这种）干脆不送，直接算念完。
  */
 class OpenAiTtsBackend(
     context: Context,
@@ -61,11 +64,12 @@ class OpenAiTtsBackend(
     }
 
     override fun preload(text: String, utteranceId: String) {
-        if (text.isBlank() || prepared.containsKey(utteranceId)) return
+        val speakText = TtsApiText.prepare(text)
+        if (speakText.isBlank() || prepared.containsKey(utteranceId)) return
         val options = lastOptions
         prepared.keys.filter { id -> id != utteranceId }.forEach { id -> prepared.remove(id) }
         scope.launch {
-            runCatching { TtsHttp.synthesize(service, text, options) }
+            runCatching { TtsHttp.synthesize(service, speakText, options) }
                 .onSuccess { bytes -> prepared[utteranceId] = bytes }
         }
     }
@@ -79,13 +83,24 @@ class OpenAiTtsBackend(
         }
         speakingId = utteranceId
         speechJob?.cancel()
+        val speakText = TtsApiText.prepare(text)
+        if (speakText.isBlank()) {
+            // 这一句只有符号：没什么可念的，直接算念完，让队列往下走。
+            speechJob = scope.launch {
+                withContext(Dispatchers.Main) {
+                    listener.onSpeakStarted(utteranceId)
+                    listener.onSpeakFinished(utteranceId)
+                }
+            }
+            return true
+        }
         val ready = prepared.remove(utteranceId)
         speechJob = scope.launch {
             if (ready != null) {
                 play(utteranceId, ready)
                 return@launch
             }
-            val result = runCatching { TtsHttp.synthesize(service, text, options) }
+            val result = runCatching { TtsHttp.synthesize(service, speakText, options) }
             if (speakingId != utteranceId || !isActive) return@launch
             result.fold(
                 onSuccess = { bytes -> play(utteranceId, bytes) },

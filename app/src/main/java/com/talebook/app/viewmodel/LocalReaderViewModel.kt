@@ -30,6 +30,7 @@ import com.talebook.app.reader.ReadiumEngine
 import com.talebook.app.reader.ReadiumSessionStore
 import com.talebook.app.reader.ReadiumUiEvents
 import com.talebook.app.reader.TtsPlaybackService
+import com.talebook.app.reader.tts.TtsApiText
 import com.talebook.app.reader.tts.TtsBackend
 import com.talebook.app.reader.tts.TtsEngines
 import com.talebook.app.reader.tts.TtsListener
@@ -73,6 +74,17 @@ private const val LOCAL_RECENT_SERVER_ID = "local"
 
 /** 整本书的分页位置表最多算这么久，超时就先放开放书，后面交给 Readium 自己算。 */
 private const val POSITIONS_WARM_UP_TIMEOUT_MS = 10_000L
+
+/**
+ * 一句朗读失败先重来一次，到第二次才退回手机内置。
+ *
+ * 在线服务偶发一次失败（连接被掐、返回慢）不该把整次朗读换掉：
+ * 换了以后听起来就是「念着念着突然换成内置的声音」。
+ */
+private const val TTS_SENTENCE_RETRY_LIMIT = 2
+
+/** 朗读这条链的日志（引擎失败、播放异常都在这里），排查「念着念着换了声音」用。 */
+private const val TTS_LOG_TAG = "TaleTts"
 
 data class LocalReaderUiState(
     val isLoading: Boolean = false,
@@ -194,6 +206,12 @@ class LocalReaderViewModel : ViewModel() {
 
     /** 这次朗读是不是已经退回系统引擎了；退过一次就不再反复试在线引擎。 */
     private var ttsFellBackToBuiltIn = false
+
+    /** 当前这句是不是真的念出过声音。念出过声音的失败不算「这套服务用不了」，见 [startTtsBackend]。 */
+    private var ttsSentenceStarted = false
+
+    /** 连着几次「这一句失败了」；到 [TTS_SENTENCE_RETRY_LIMIT] 才退回内置。 */
+    private var ttsSentenceFailures = 0
     private var sleepStopAtMillis = 0L
 
     fun load(context: Context, bookId: Int) {
@@ -1241,6 +1259,7 @@ private suspend fun openReadiumSession(
     }
 
     fun pauseTts() {
+        ttsSentenceStarted = false
         ttsBackend?.stop()
         _uiState.update { it.copy(ttsState = it.ttsState.copy(isPlaying = false, isPaused = true, status = "已暂停")) }
     }
@@ -1266,6 +1285,7 @@ private suspend fun openReadiumSession(
     }
 
     fun stopTts() {
+        ttsSentenceStarted = false
         ttsBackend?.stop()
         sleepStopAtMillis = 0L
         _uiState.value.sessionId?.let { ReadiumUiEvents.emitTtsHighlight(it, "") }
@@ -1356,6 +1376,8 @@ private suspend fun openReadiumSession(
             ttsQueue = queue
             ttsIndex = queue.indexOfFirst { it.progression >= currentProgression }.takeIf { it >= 0 } ?: 0
             ttsFellBackToBuiltIn = false
+            ttsSentenceStarted = false
+            ttsSentenceFailures = 0
             val generation = ++ttsGeneration
             val settingsRepository = SettingsRepository(context)
             val service = settingsRepository.activeTtsService()
@@ -1390,6 +1412,9 @@ private suspend fun openReadiumSession(
     ) {
         val useOnline = !service.isBuiltIn && TtsEngines.onlineAllowed(context, service, wifiOnly)
         val activeService = if (useOnline) service else fallbackService
+        // 起新引擎就是把当前这句从头来一遍，失败次数跟着清零。
+        ttsSentenceStarted = false
+        ttsSentenceFailures = 0
         val hint = when {
             note.isNotBlank() -> note
             !service.isBuiltIn && !useOnline -> "当前网络用不了在线朗读，先改用${TtsService.BUILT_IN_LABEL}的"
@@ -1397,16 +1422,31 @@ private suspend fun openReadiumSession(
         }
         val listener = object : TtsListener {
             override fun onSpeakStarted(utteranceId: String) {
-                if (ttsGeneration == generation) onTtsStart(utteranceId)
+                if (ttsGeneration != generation) return
+                ttsSentenceStarted = true
+                onTtsStart(utteranceId)
             }
 
             override fun onSpeakFinished(utteranceId: String) {
-                if (ttsGeneration == generation) onTtsDone(utteranceId)
+                if (ttsGeneration != generation) return
+                ttsSentenceStarted = false
+                ttsSentenceFailures = 0
+                onTtsDone(utteranceId)
             }
 
             override fun onSpeakFailed(message: String) {
                 if (ttsGeneration != generation) return
+                ttsSentenceFailures += 1
+                if (ttsSentenceFailures < TTS_SENTENCE_RETRY_LIMIT) {
+                    // 先把这一句重来一次：偶发的一次失败（连接被掐、服务慢半拍）不值得把整套服务换掉，
+                    // 一换掉听起来就是「念着念着变成内置的声音」。
+                    android.util.Log.w(TTS_LOG_TAG, "这句没读成功（$message），先重来这一句，不换引擎 attempt=$ttsSentenceFailures")
+                    ttsSentenceStarted = false
+                    speakCurrentTts()
+                    return
+                }
                 if (useOnline && !ttsFellBackToBuiltIn) {
+                    android.util.Log.w(TTS_LOG_TAG, "这句试了 $ttsSentenceFailures 次都不成功（$message），改用${TtsService.BUILT_IN_LABEL}")
                     ttsFellBackToBuiltIn = true
                     startTtsBackend(
                         context = context,
@@ -1596,12 +1636,14 @@ private fun splitTtsText(text: String): List<String> {
         builder.append(char)
         if (char in setOf('。', '！', '？', '；', '.', '!', '?', ';') || builder.length >= 120) {
             val sentence = builder.toString().trim()
-            if (sentence.isNotBlank()) result += sentence
+            // 只有标点、没有字的一句（「……」「——」这种）不进队列：内置引擎上是静音，
+            // 在线的模型会把标点念出来，听着就是一声怪响。
+            if (TtsApiText.isSpeakable(sentence)) result += sentence
             builder.clear()
         }
     }
     val tail = builder.toString().trim()
-    if (tail.isNotBlank()) result += tail
+    if (TtsApiText.isSpeakable(tail)) result += tail
     return result
 }
 

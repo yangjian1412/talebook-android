@@ -59,6 +59,7 @@ import com.talebook.app.data.repository.ReaderCacheRepository
 import com.talebook.app.data.repository.SettingsRepository
 import com.talebook.app.data.server.ServerType
 import com.talebook.app.reader.tts.EdgeSpeech
+import com.talebook.app.reader.tts.TtsApiText
 import com.talebook.app.reader.tts.TtsAudioPlayer
 import com.talebook.app.reader.tts.TtsHttp
 import com.talebook.app.reader.tts.TtsListener
@@ -1128,7 +1129,8 @@ private fun TtsServiceEditDialog(
                     if (current.format == TtsRequestFormat.EDGE) {
                         EdgeSpeech.synthesize(PREVIEW_TEXT, options)
                     } else {
-                        TtsHttp.synthesize(current, PREVIEW_TEXT, options)
+                        // 跟真朗读时一样先过一遍文本：试听要听的就是模型拿到这份文本的效果。
+                        TtsHttp.synthesize(current, TtsApiText.prepare(PREVIEW_TEXT), options)
                     }
                 }
             }
@@ -1386,7 +1388,10 @@ private fun presetVoiceOptions(format: TtsRequestFormat): List<TtsVoice> = when 
 }
 
 /** 试听用的一句话。 */
-private const val PREVIEW_TEXT = "这是一段试听，用来确认地址、口令和音色都能用。"
+/**
+ * 试听用的那句。带一个问句是有意的：这类模型要是还把问号念出来，试听里就能听到。
+ */
+private const val PREVIEW_TEXT = "这是一段试听，用来确认地址、口令和音色都能用。你听到的应该是这一整句，对吧？"
 
 @Composable
 private fun AccentPicker(
@@ -1616,6 +1621,16 @@ private fun ChangelogDialog(onDismiss: () -> Unit) {
                     .heightIn(max = 480.dp)
                     .verticalScroll(rememberScrollState())
             ) {
+                ChangelogSection(
+                    version = "3.4.4",
+                    items = listOf(
+                        "Edge 在线语音念完一句就自己换成手机内置的声音：那一句其实整句都念完了，只是播完的时候播放器报的是「出错」而不是「播完」，我们把它当成失败，就把整次朗读换掉了。现在这种算念完，继续用同一套语音。",
+                        "在线朗读偶发一次失败（网络被掐、服务慢半拍）不再马上退回内置：先把这一句重来一次，连着两次都不行才换。",
+                        "第三方接口（小米 MiMo、自建服务那种）不再把 ！ ？ …… —— 、「」《》这些符号念出来：这些标点先换成模型认得的写法，只有符号、没有字的一句（「……」这种）不送去朗读。",
+                        "全角的数字和字母（１２３４、ａｂｃ）折成正常写法，这类模型以前会一个数字一个数字地念。",
+                        "「试听」用的句子改成带一个问句：服务要把问号念出来，试听里就能听见。"
+                    )
+                )
                 ChangelogSection(
                     version = "3.4.3v3",
                     items = listOf(
