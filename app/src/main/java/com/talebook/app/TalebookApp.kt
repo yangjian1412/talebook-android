@@ -14,6 +14,11 @@ class TalebookApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        // Readium 内部的 WebView JS 报错、手势日志都走 Timber；不种树就全被吞了，
+        // 排查空白页、跨章节这类问题的时候一条都看不见。
+        timber.log.Timber.plant(object : timber.log.Timber.DebugTree() {
+            override fun createStackElementTag(element: StackTraceElement): String = "TaleJs"
+        })
         RetrofitClient.initialize(this)
         applicationScope.launch {
             val repo = SettingsRepository(this@TalebookApp)

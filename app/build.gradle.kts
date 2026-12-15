@@ -94,6 +94,7 @@ dependencies {
     implementation(libs.readium.streamer)
     implementation(libs.readium.navigator)
     implementation(libs.readium.adapter.pdfium.navigator)
+    implementation(libs.timber)
     implementation(libs.android.pdf.viewer)
 
     // Core library desugaring（Readium 3.4 要求 2.1.5+）

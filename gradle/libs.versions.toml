@@ -53,6 +53,7 @@ readium-shared = { group = "org.readium.kotlin-toolkit", name = "readium-shared"
 readium-streamer = { group = "org.readium.kotlin-toolkit", name = "readium-streamer", version.ref = "readium" }
 readium-navigator = { group = "org.readium.kotlin-toolkit", name = "readium-navigator", version.ref = "readium" }
 readium-adapter-pdfium-navigator = { group = "org.readium.kotlin-toolkit", name = "readium-adapter-pdfium-navigator", version.ref = "readium" }
+timber = { group = "com.jakewharton.timber", name = "timber", version = "5.0.1" }
 android-pdf-viewer = { group = "com.github.marain87", name = "AndroidPdfViewer", version = "3.2.8" }
 
 [plugins]
