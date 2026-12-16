@@ -898,6 +898,9 @@ private suspend fun openReadiumSession(
                 }
             }
             ReadiumSessionStore.put(session)
+        }.onFailure { error ->
+            // 界面上只留一句「无法打开内容」，异常本身得有个痕才查得出来。
+            android.util.Log.w("TaleReadium", "open failed book=$bookId uri=$uri", error)
         }
     }
 

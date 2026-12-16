@@ -594,6 +594,28 @@ Room 表：
 - 书籍详情页在本地阅读器模式下显示本地阅读进度、缓存状态、缓存大小和删除本书缓存。
 - 缓存上限通过 LRU 方式裁剪。
 
+### 阅读器网络层（流式读的字节段缓存）
+
+相关文件：`reader/ReadiumEngine.kt` 的 `TalebookReadiumHttpClient`（全进程共用一个实例）。
+
+Readium 那侧的实际读法（都是读 readium-shared 3.4.0 字节码核实过的，不是经验值，改代码前先看清这些）：
+
+- 它的 `DefaultHttpClient` 是 `HttpURLConnection`：响应体只有读完或关掉，连接才回池。它按块随机读远程 zip，每拿一段就把剩下的丢掉，所以每一块都是一次全新的 TCP + TLS 握手（这台服务器实测：复用 0.01 秒，新建 0.13 秒起，手机 0.35～0.5 秒）。
+- 一次读的长度是 8192（`StreamingZipArchiveProvider` 里 `BufferedReadableChannel(channel, 8192)`，写死在私有方法里，构造没留参数）。
+- 文件 ≤ 5 MB（同类里 `CACHE_ALL_MAX_SIZE = 5242880`）它会一次读到文件末尾、整本进内存；更大的书只先缓存末尾 65,557 字节（`CACHED_TAIL_SIZE`，commons-compress 找 EOCD 用的窗口），之后按 8192 一块块要。所以“整本缓存”的阈值不归我们定，5 MB 以下的书我们读不读它都要全下载。
+- 要一条资源时它从「本地文件头 + 26」开始要（那两个偏移是名字长度和 extra 长度，读出来才知道数据从哪开始），要多长按中央目录里较大的那个数算（压缩后 / 解压后）。响应比它要的短，它当成读到文件尾就断——这是「无法打开内容」和碎图的实际成因（表现为 `cr_InputStreamUtil: … ReadException: decode the content`，日志树接上以后能看见）。
+
+这层做的事：
+
+- 出去的请求一律闭区间，并且一定 `readBytes()` 读完（顺带关闭）——连接可复用，交出去的字节也全部在我们手里，不再有“活流尾巴”。
+- 第一次用到某个位置（`MISS`）时按 zip 目录算准一次取回一大段（`PUT`）：小条目 64 KB（`SMALL_WINDOW_BYTES`），所在条目 ≥ 64 KB（插图这类）时整条取回并往后带 512 KB（`LARGE_WINDOW_BYTES`）——这一段本身就充当预取，所以没有单独的预取机制。剩余不足 5 MB 的开放区间一次取到文件尾（对齐 Readium 的整本读法）。
+- 回答开放区间有条件（`canAnswerFrom`）：手里必须盖住所在条目的完整范围、且不少于 8192，否则不回答、去取一段。宁可能源多花一次请求，也不能给出截断的内容。
+- 响应头按这次真正交出的字节重新编 `Content-Range` / `Content-Length`（`describeWindow`），绝不照抄缓存里那份头——头与字节错位就是碎图。切片用 `ByteArrayInputStream(bytes, offset, len)`，不复制。
+- zip 目录：先取末尾 66 KB 找 EOCD（含 zip64 定位器/记录），再按目录自己的偏移和长度精确取；解析不出来的（PDF 等）记进 `zipIndexUnusable`，不再白试。条目的 `spanEnd` 用「下一条目的本地头偏移」当上界，因此不需要为 extra 长度差异留余量（实测这类书两处 extra 完全一致，多留 16 KB 只会白花流量）。
+- 缓存（`spanCache`）按访问序淘汰，上限 24 MB；实例进程级共用，重开同一本书不用重新解析目录也不用重新取内容。缓存键带 url，按书天然分开。
+
+诊断日志：标签 `TaleReadiumHttp`（`HIT` / `MISS` / `PUT` / `HIT-SHORT` / `ZIP-INDEX` / `PASS`）；开书异常标签 `TaleReadium`；Readium 内部（含 WebView 资源流失败）走 `TaleJs`。
+
 格式处理：
 
 - EPUB：直接读取。

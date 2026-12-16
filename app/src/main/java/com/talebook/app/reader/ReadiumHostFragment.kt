@@ -83,6 +83,9 @@ private var lastChapterName: String = ""
         childFragmentManager.fragmentFactory = when (session) {
             is EpubReadiumSession -> session.navigatorFactory.createFragmentFactory(
                 initialLocator = jumpLocator ?: session.initialLocator,
+                // 不传的话 Readium 会在界面线程 runBlocking 把整本的分页位置表算一遍：
+                // 135 章的大书在网络上要几十秒，打开书就是一片空白等着。
+                readingOrder = session.publication.readingOrder,
                 listener = this,
                 paginationListener = this,
                 configuration = buildNaviConfiguration(session.displaySettings)
