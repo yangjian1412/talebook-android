@@ -2,11 +2,14 @@ package com.talebook.app.ui.screens
 
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
@@ -14,9 +17,11 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Brightness6
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Logout
@@ -27,6 +32,7 @@ import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.PhoneAndroid
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.VolumeUp
@@ -41,6 +47,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -68,12 +76,17 @@ import com.talebook.app.reader.tts.TtsRequestFormat
 import com.talebook.app.reader.tts.TtsService
 import com.talebook.app.reader.tts.TtsSpeechOptions
 import com.talebook.app.reader.tts.TtsVoice
+import com.talebook.app.update.ReleaseInfo
+import com.talebook.app.update.UpdateCheckResult
+import com.talebook.app.update.UpdateChecker
 import com.talebook.app.ui.components.LoginCaptchaDialog
 import com.talebook.app.ui.components.UnlockSiteDialog
 import com.talebook.app.ui.theme.AppAccentPalette
 import com.talebook.app.ui.theme.ThemePresets
 import com.talebook.app.ui.theme.toColor
 import com.talebook.app.ui.screens.CompactSwitch
+import com.talebook.app.util.LauncherIconManager
+import com.talebook.app.util.LauncherIconOption
 import com.talebook.app.viewmodel.HomeViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -107,6 +120,10 @@ fun SettingsScreen(
     val context = LocalContext.current
     val appVersionName = remember(context) { installedVersionName(context) }
     var showChangelog by remember { mutableStateOf(false) }
+    val launcherIconId by settingsRepository.launcherIcon.collectAsState(initial = LauncherIconManager.DEFAULT_ID)
+    var checkingUpdate by remember { mutableStateOf(false) }
+    var latestRelease by remember { mutableStateOf<ReleaseInfo?>(null) }
+    var updateMessage by remember { mutableStateOf<String?>(null) }
     var editCacheLimit by remember(cacheLimitMb) { mutableStateOf(cacheLimitMb.toString()) }
     var cacheMessage by remember { mutableStateOf<String?>(null) }
     var cacheSizeText by remember { mutableStateOf("未统计") }
@@ -475,6 +492,39 @@ fun SettingsScreen(
                     onSelect = { scope.launch { settingsRepository.saveThemeMode(SettingsRepository.THEME_AUTO) } }
                 )
             }
+            Spacer(modifier = Modifier.height(16.dp))
+            Text("桌面图标", style = MaterialTheme.typography.titleSmall)
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = "切换图标时 app 会退出，不影响阅读进度。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(modifier = Modifier.height(12.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(20.dp)
+            ) {
+                LauncherIconManager.options.forEach { option ->
+                    LauncherIconChoice(
+                        option = option,
+                        selected = launcherIconId == option.id,
+                        onSelect = {
+                            if (launcherIconId != option.id) {
+                                scope.launch {
+                                    settingsRepository.saveLauncherIcon(option.id)
+                                    // 被禁用的 alias 正是当前任务起步的那条，系统会以 disabled-package
+                                    // 把任务关掉——App 会退出回桌面。这是系统行为，接受它（3.4.6 试过
+                                    // 另起新任务接回来，还是会退出，就不绕了）。
+                                    withContext(Dispatchers.IO) { LauncherIconManager.apply(context, option.id) }
+                                }
+                            }
+                        }
+                    )
+                }
+            }
 
             Spacer(modifier = Modifier.height(32.dp))
 
@@ -767,6 +817,72 @@ fun SettingsScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .clickable {
+                        val release = latestRelease
+                        when {
+                            // 已经发现新版本：这一行就变成“去下载页”
+                            release != null -> context.startActivity(
+                                Intent(Intent.ACTION_VIEW, Uri.parse(release.pageUrl))
+                            )
+                            !checkingUpdate -> {
+                                checkingUpdate = true
+                                updateMessage = null
+                                scope.launch {
+                                    val result = withContext(Dispatchers.IO) {
+                                        UpdateChecker.check(appVersionName)
+                                    }
+                                    checkingUpdate = false
+                                    when (result) {
+                                        is UpdateCheckResult.UpToDate -> {
+                                            latestRelease = null
+                                            updateMessage = "已是最新版（v${result.current}）"
+                                        }
+                                        is UpdateCheckResult.NewRelease -> {
+                                            latestRelease = result.info
+                                            updateMessage = null
+                                        }
+                                        is UpdateCheckResult.Failed -> {
+                                            latestRelease = null
+                                            updateMessage = result.message
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    .padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    Icons.Default.SystemUpdate,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary
+                )
+                Spacer(modifier = Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "检查更新",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    val found = latestRelease
+                    val note = updateMessage
+                    val hint = when {
+                        checkingUpdate -> "正在查 GitHub 上的最新版…"
+                        found != null -> "发现新版本 ${found.version}，点击去打开发布页下载"
+                        !note.isNullOrBlank() -> note
+                        else -> "点击检查 GitHub 上有没有新版本"
+                    }
+                    Text(
+                        text = hint,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
                     .clickable { showChangelog = true }
                     .padding(vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -806,6 +922,74 @@ fun SettingsScreen(
 private fun installedVersionName(context: Context): String = runCatching {
     context.packageManager.getPackageInfo(context.packageName, 0).versionName
 }.getOrNull().orEmpty()
+
+/**
+ * 桌面图标选择格里的一格（3.4.6）：预览图 + 名字，选中画个勾。
+ * 预览直接画 mipmap 资源，不查组件——禁用中的 activity-alias 用 PackageManager
+ * 取图标在不同系统上表现不一致，资源是同一套，画它就行。
+ */
+@Composable
+private fun LauncherIconChoice(
+    option: LauncherIconOption,
+    selected: Boolean,
+    onSelect: () -> Unit
+) {
+    val bitmap = rememberLauncherIconBitmap(option.previewRes)
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier
+            .width(80.dp)
+            .selectable(
+                selected = selected,
+                onClick = onSelect,
+                role = Role.RadioButton
+            )
+            .padding(vertical = 4.dp)
+    ) {
+        Box {
+            Image(
+                bitmap = bitmap,
+                contentDescription = option.label,
+                modifier = Modifier
+                    .size(56.dp)
+                    .clip(RoundedCornerShape(12.dp))
+            )
+            if (selected) {
+                Icon(
+                    imageVector = Icons.Default.CheckCircle,
+                    contentDescription = "使用中",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .size(22.dp)
+                        .background(MaterialTheme.colorScheme.surface, CircleShape)
+                )
+            }
+        }
+        Spacer(modifier = Modifier.height(4.dp))
+        Text(
+            text = option.label,
+            style = MaterialTheme.typography.bodySmall,
+            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+        )
+    }
+}
+
+/** 把图标资源画到位图上给 Compose 用；经典那个是 adaptive-icon，一样能直接画。 */
+@Composable
+private fun rememberLauncherIconBitmap(resId: Int): ImageBitmap {
+    val context = LocalContext.current
+    return remember(resId) {
+        val size = 168
+        val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val canvas = android.graphics.Canvas(bitmap)
+        context.getDrawable(resId)?.let { drawable ->
+            drawable.setBounds(0, 0, size, size)
+            drawable.draw(canvas)
+        }
+        bitmap.asImageBitmap()
+    }
+}
 
 @Composable
 private fun ReaderOptionRow(
@@ -1621,6 +1805,24 @@ private fun ChangelogDialog(onDismiss: () -> Unit) {
                     .heightIn(max = 480.dp)
                     .verticalScroll(rememberScrollState())
             ) {
+                ChangelogSection(
+                    version = "3.4.6",
+                    items = listOf(
+                        "设置「外观」里新增「桌面图标」：现有三套（经典紫、暖橙书页、墨紫金书签），点一下就换启动器上的图标，书架、进度、登录都不受影响；切换时 App 会退出（系统要关掉旧图标对应的任务），重新打开就是新图标。",
+                        "「关于」里新增「检查更新」：去 GitHub 发布页看有没有新版本，发现了点一下就跳过去下载；项目地址那一行本来就有。"
+                    )
+                )
+                ChangelogSection(
+                    version = "3.4.5",
+                    items = listOf(
+                        "图多的大书不再一页等两分钟：以前 Readium 按 8 KB 一块从服务器取、每块都新建一次连接。现在第一次碰到就按 zip 目录整段取回内存（正文 64 KB、插图整条再加 512 KB），后面的小读全在内存里命中。",
+                        "偶发的图片碎掉修好了：根因查实是我们交出的字节比 Readium 要的少、它当成读到了文件头就断。现在能盖住完整范围才回答，否则重新取一段。",
+                        "打开书不再为找目录白流 4 MB：先取末尾 66 KB 找到目录记录、再按它记的位置精确取目录，剩下的照原样从内存答。",
+                        "退出重进同一本书明显更快：字节段缓存在进程内共用（24 MB、内存）。",
+                        "打开书不再在界面线程现算整本分页表：大书首屏不干等几十秒。",
+                        "Readium 内部日志（给 WebView 的资源流报错、开书失败异常）都留了痕，标签 TaleJs / TaleReadium，方便排查。"
+                    )
+                )
                 ChangelogSection(
                     version = "3.4.4",
                     items = listOf(

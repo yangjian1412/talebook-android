@@ -17,6 +17,7 @@ import com.talebook.app.reader.ReaderScrollTapSpeed
 import com.talebook.app.reader.tts.TtsRequestFormat
 import com.talebook.app.reader.tts.TtsService
 import com.talebook.app.ui.theme.ThemePresets
+import com.talebook.app.util.LauncherIconManager
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -126,6 +127,7 @@ class SettingsRepository(private val context: Context) {
         private val LIBRARY_SERVERS_KEY = stringPreferencesKey("library_servers_json")
         private val ACTIVE_LIBRARY_SERVER_ID_KEY = stringPreferencesKey("active_library_server_id")
         private val START_TAB_KEY = stringPreferencesKey("start_tab")
+        private val LAUNCHER_ICON_KEY = stringPreferencesKey("launcher_icon")
         const val DEFAULT_CACHE_LIMIT_MB = 1024
     }
 
@@ -219,6 +221,15 @@ val isLoggedIn: Flow<Boolean> = context.dataStore.data.map { prefs ->
             START_TAB_RECENT, START_TAB_LIBRARY, START_TAB_LOCAL, START_TAB_SETTINGS -> value
             else -> START_TAB_RECENT
         }
+    }
+
+    /** 选中桌面图标的 id；具体启用哪条 activity-alias 由 LauncherIconManager 落到系统。 */
+    val launcherIcon: Flow<String> = context.dataStore.data.map { prefs ->
+        prefs[LAUNCHER_ICON_KEY] ?: LauncherIconManager.DEFAULT_ID
+    }
+
+    suspend fun saveLauncherIcon(id: String) {
+        context.dataStore.edit { prefs -> prefs[LAUNCHER_ICON_KEY] = id }
     }
 
     val themeMode: Flow<String> = context.dataStore.data.map { prefs ->

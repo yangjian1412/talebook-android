@@ -18,6 +18,8 @@ Talebook Android v2.0 的核心方向是把 App 做成完整的本地阅读入�
 - TTS 已接入系统 TextToSpeech，支持阅读页内朗读和锁屏播放（2.2.2alpha 起通过 Foreground Service + WakeLock 实现，无通知栏媒体控件）。
 - PDF 专项适配独立处理，不要假设 EPUB 的所有能力能直接复用到 PDF。
 - README 是中英双份：`README.md`（简体中文，GitHub 主页默认显示）和 `README.en.md`（英文）按章节一一对应，两份开头互链切换语言。发版写更新日志时，同一个提交里两份都要加（先中文再英文），只改一份视为没写完；两边引用的版本号、命令、参数必须一致。
+- 桌面图标可切换（3.4.6）：每种图标是 Manifest 里指向 `MainActivity` 的 `activity-alias`（`.launcher.IconClassic` / `IconWarm` / `IconInk`，后两个默认 `enabled="false"`），切换由 `LauncherIconManager` 用 `PackageManager.setComponentEnabledSetting` 启用选中的、禁用其余的，选中项存 `SettingsRepository.launcherIcon`，启动时校对一次。主 Activity **不能**再挂 `LAUNCHER` 入口，否则换完桌面并排两个图标。加新图标：切一套 `mipmap-*/ic_launcher_xxx.png`（5 个 dpi：48/72/96/144/192）→ Manifest 加一个 alias → `LauncherIconManager.options` 加一行（组件名写 namespace 全名，debug 包 applicationId 带 `.debug` 但类名不变）。
+- 换图标时 App 会退出（回桌面），这是系统行为不是崩溃：Android 14+ 会以 `disabled-package` 把「从被禁用的 alias 启动的」那个任务整个关掉，进程本身还活着。3.4.6 试过在禁用前另起一个显式指向 `MainActivity`、带 `NEW_TASK | MULTIPLE_TASK` 的新任务把界面接回来，还是会退出，就不绕了；设置页小字写「切换图标时 app 会退出，不影响阅读进度。」，重新打开就是新图标。不要为了这个加 `finish()` 重试或后台拉起 Activity（会被后台启动限制挡掉）。
 
 ## 2.2.0 完成摘要
 

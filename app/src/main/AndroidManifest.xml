@@ -31,10 +31,8 @@
             android:launchMode="singleTop"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|smallestScreenSize|density|navigation|keyboard|uiMode|fontScale"
             android:theme="@style/Theme.TaleReader">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
+            <!-- 桌面入口不写在主 activity 上：3.4.6 起图标可以换，入口在下面每个
+                 activity-alias 上。主 activity 若也留 LAUNCHER，换图标后桌面会并排出现两个图标。 -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -50,6 +48,43 @@
                 <data android:scheme="content" android:mimeType="*/*" android:pathPattern=".*\.txt" />
             </intent-filter>
         </activity>
+
+        <!-- 桌面图标切换（3.4.6）：每个图标是一个 activity-alias，都指向 MainActivity，
+             换图标 = 用 PackageManager 启用选中的、禁用其余的（见 LauncherIconManager）。
+             加新图标：mipmap 切一套图、这里加一个 alias（默认 android:enabled="false"）、
+             LauncherIconManager.options 加一行。改完类名要在 LauncherIconManager 里同步：
+             那边的组件名是完整类名，跟这里的相对名按 namespace 拼接对应。 -->
+        <activity-alias
+            android:name=".launcher.IconClassic"
+            android:targetActivity=".MainActivity"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".launcher.IconWarm"
+            android:targetActivity=".MainActivity"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_warm">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".launcher.IconInk"
+            android:targetActivity=".MainActivity"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_ink">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
 
         <service
             android:name=".reader.TtsPlaybackService"

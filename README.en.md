@@ -4,7 +4,7 @@ This project is open source under the [Apache License 2.0](LICENSE).
 
 [简体中文](README.md) · **English**
 
-> Current version: `3.4.5`
+> Current version: `3.4.6`
 >
 > Talebook Android is a third-party Android reading client for the [talebook](https://github.com/talebook/talebook) server. The project's position is: **the app owns the reading experience; the talebook server only stores books, handles login and serves book files.**
 
@@ -49,8 +49,16 @@ This project is open source under the [Apache License 2.0](LICENSE).
 - TXT is converted to a cached EPUB automatically, with encoding detection, chapter outline and cache reuse; the same TXT is not converted again.
 - Foldables can show the cover of the current book on the outer screen (experimental, verified on the Xiaomi 18 Fold only).
 - Settings expose switches such as "skip sign-in", "home tabs" and "local bookshelf".
+- Settings → Appearance switches the desktop icon (classic purple / warm orange pages / ink purple with gold bookmark); About carries the GitHub repository link and a check-for-updates action.
 
 ## Changelog
+
+### 3.4.6
+
+Two small features in this release.
+
+- Desktop icon switching: Settings → Appearance now has a "desktop icon" row with three sets to start with — classic purple (the 书 glyph), warm orange pages, and ink purple with a gold bookmark. Tap one and the launcher icon changes; bookshelf, progress and login are untouched. Switching closes the app (the system closes the task that belonged to the old icon); reading progress is not affected, and opening the app again shows the new icon. Adding more icons later is one set of mipmaps plus one line in the list.
+- About: the project's GitHub link was already there; the new "check for updates" row queries the latest GitHub release. When there is a newer version the row turns into "open the release page to download" and tapping it opens the page in the browser.
 
 ### 3.4.5
 

@@ -1,7 +1,9 @@
 ﻿package com.talebook.app
 
 import android.app.Application
+import android.util.Log
 import com.talebook.app.data.repository.SettingsRepository
+import com.talebook.app.util.LauncherIconManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -24,6 +26,14 @@ class TalebookApp : Application() {
             val repo = SettingsRepository(this@TalebookApp)
             val url = repo.serverUrl.first()
             RetrofitClient.updateBaseUrl(url)
+        }
+        // 桌面图标的组件状态和存的选项校对一次（3.4.6）：用户在系统设置里禁过组件、
+        // 或换机恢复后组件没跟上，都在这里掰回来；本来就一致时 apply 什么都不做。
+        applicationScope.launch(Dispatchers.IO) {
+            val repo = SettingsRepository(this@TalebookApp)
+            val iconId = repo.launcherIcon.first()
+            runCatching { LauncherIconManager.apply(this@TalebookApp, iconId) }
+                .onFailure { Log.w("TaleLauncherIcon", "apply icon=$iconId failed", it) }
         }
     }
 }
