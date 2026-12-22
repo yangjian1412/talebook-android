@@ -12,8 +12,8 @@ android {
         applicationId = "com.talebook.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 28
-        versionName = "3.4.6"
+        versionCode = 30
+        versionName = "3.4.7"
     }
 
     signingConfigs {

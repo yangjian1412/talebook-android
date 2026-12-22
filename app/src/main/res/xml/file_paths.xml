@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
     <files-path name="fonts" path="fonts/" />
+    <!-- 应用内更新的安装包：DownloadManager 下到 files/Download/，经这里交给系统安装器（3.4.7） -->
+    <external-files-path name="updates" path="Download/" />
 </paths>

@@ -4,7 +4,7 @@ This project is open source under the [Apache License 2.0](LICENSE).
 
 [简体中文](README.md) · **English**
 
-> Current version: `3.4.6`
+> Current version: `3.4.7`
 >
 > Talebook Android is a third-party Android reading client for the [talebook](https://github.com/talebook/talebook) server. The project's position is: **the app owns the reading experience; the talebook server only stores books, handles login and serves book files.**
 
@@ -52,6 +52,12 @@ This project is open source under the [Apache License 2.0](LICENSE).
 - Settings → Appearance switches the desktop icon (classic purple / warm orange pages / ink purple with gold bookmark); About carries the GitHub repository link and a check-for-updates action.
 
 ## Changelog
+
+### 3.4.7
+
+- "Check for updates" can now download and install in place: when a new version is found a confirmation dialog shows the package size and suggests Wi-Fi; "Download and install" downloads inside the app (via the system DownloadManager, with progress in the notification shade), verifies the APK signature against the installed app, then opens the system installer.
+- The first time, it takes you to grant "install unknown apps"; once granted the row reads "downloaded, tap to install" — one more tap and the installer opens. The permission is only needed once.
+- "Open release page" stays in the dialog as a fallback (when GitHub downloads are slow or blocked); failures show the reason and tapping the row retries.
 
 ### 3.4.6
 

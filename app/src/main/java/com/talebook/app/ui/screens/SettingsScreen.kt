@@ -76,9 +76,11 @@ import com.talebook.app.reader.tts.TtsRequestFormat
 import com.talebook.app.reader.tts.TtsService
 import com.talebook.app.reader.tts.TtsSpeechOptions
 import com.talebook.app.reader.tts.TtsVoice
+import com.talebook.app.update.ApkDownloadState
 import com.talebook.app.update.ReleaseInfo
 import com.talebook.app.update.UpdateCheckResult
 import com.talebook.app.update.UpdateChecker
+import com.talebook.app.update.UpdateInstaller
 import com.talebook.app.ui.components.LoginCaptchaDialog
 import com.talebook.app.ui.components.UnlockSiteDialog
 import com.talebook.app.ui.theme.AppAccentPalette
@@ -89,6 +91,7 @@ import com.talebook.app.util.LauncherIconManager
 import com.talebook.app.util.LauncherIconOption
 import com.talebook.app.viewmodel.HomeViewModel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -121,9 +124,8 @@ fun SettingsScreen(
     val appVersionName = remember(context) { installedVersionName(context) }
     var showChangelog by remember { mutableStateOf(false) }
     val launcherIconId by settingsRepository.launcherIcon.collectAsState(initial = LauncherIconManager.DEFAULT_ID)
-    var checkingUpdate by remember { mutableStateOf(false) }
-    var latestRelease by remember { mutableStateOf<ReleaseInfo?>(null) }
-    var updateMessage by remember { mutableStateOf<String?>(null) }
+    var updateUi by remember { mutableStateOf<UpdateUi>(UpdateUi.Idle) }
+    var showUpdateDialog by remember { mutableStateOf(false) }
     var editCacheLimit by remember(cacheLimitMb) { mutableStateOf(cacheLimitMb.toString()) }
     var cacheMessage by remember { mutableStateOf<String?>(null) }
     var cacheSizeText by remember { mutableStateOf("未统计") }
@@ -152,6 +154,64 @@ fun SettingsScreen(
                     },
                     onFailure = { e -> backupMessage = e.message ?: "导入失败" }
                 )
+            }
+        }
+    }
+
+    fun launchUpdateInstaller(release: ReleaseInfo) {
+        if (UpdateInstaller.canRequestInstall(context)) {
+            if (!UpdateInstaller.openInstaller(context.applicationContext, release)) {
+                updateUi = UpdateUi.DownloadFailed(release, "打不开系统安装器")
+            }
+        } else {
+            // 第一次装非商店来源的 App 要先授权：带去系统设置页。
+            // 回来以后这一行还显示「已下载，点击安装」，再点一下就行。
+            UpdateInstaller.openInstallPermissionSettings(context)
+        }
+    }
+
+    fun startUpdateDownload(release: ReleaseInfo) {
+        val appContext = context.applicationContext
+        updateUi = UpdateUi.Downloading(release, -1)
+        scope.launch {
+            val id = withContext(Dispatchers.IO) { UpdateInstaller.enqueue(appContext, release) }
+            if (id == null) {
+                updateUi = UpdateUi.DownloadFailed(release, "创建下载任务失败")
+                return@launch
+            }
+            // DownloadManager 没有回调不走广播也省得注册接收器，隔 400ms 问一次就够了。
+            while (true) {
+                when (val state = withContext(Dispatchers.IO) { UpdateInstaller.query(appContext, id) }) {
+                    is ApkDownloadState.Pending -> updateUi = UpdateUi.Downloading(release, -1)
+                    is ApkDownloadState.Running -> updateUi = UpdateUi.Downloading(release, state.percent)
+                    is ApkDownloadState.Failed -> {
+                        updateUi = UpdateUi.DownloadFailed(release, state.message)
+                        return@launch
+                    }
+                    is ApkDownloadState.Done -> {
+                        val ok = withContext(Dispatchers.IO) { UpdateInstaller.verifyDownloaded(appContext, release) }
+                        if (!ok) {
+                            updateUi = UpdateUi.DownloadFailed(release, "下载的安装包校验不通过，请到发布页重新下载")
+                            return@launch
+                        }
+                        updateUi = UpdateUi.Ready(release)
+                        launchUpdateInstaller(release)
+                        return@launch
+                    }
+                }
+                delay(400)
+            }
+        }
+    }
+
+    fun startUpdateCheck() {
+        updateUi = UpdateUi.Checking
+        scope.launch {
+            val result = withContext(Dispatchers.IO) { UpdateChecker.check(appVersionName) }
+            updateUi = when (result) {
+                is UpdateCheckResult.UpToDate -> UpdateUi.UpToDate(result.current)
+                is UpdateCheckResult.NewRelease -> UpdateUi.Available(result.info)
+                is UpdateCheckResult.Failed -> UpdateUi.Failed(result.message)
             }
         }
     }
@@ -818,36 +878,12 @@ fun SettingsScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clickable {
-                        val release = latestRelease
-                        when {
-                            // 已经发现新版本：这一行就变成“去下载页”
-                            release != null -> context.startActivity(
-                                Intent(Intent.ACTION_VIEW, Uri.parse(release.pageUrl))
-                            )
-                            !checkingUpdate -> {
-                                checkingUpdate = true
-                                updateMessage = null
-                                scope.launch {
-                                    val result = withContext(Dispatchers.IO) {
-                                        UpdateChecker.check(appVersionName)
-                                    }
-                                    checkingUpdate = false
-                                    when (result) {
-                                        is UpdateCheckResult.UpToDate -> {
-                                            latestRelease = null
-                                            updateMessage = "已是最新版（v${result.current}）"
-                                        }
-                                        is UpdateCheckResult.NewRelease -> {
-                                            latestRelease = result.info
-                                            updateMessage = null
-                                        }
-                                        is UpdateCheckResult.Failed -> {
-                                            latestRelease = null
-                                            updateMessage = result.message
-                                        }
-                                    }
-                                }
-                            }
+                        when (val ui = updateUi) {
+                            UpdateUi.Idle, is UpdateUi.UpToDate, is UpdateUi.Failed -> startUpdateCheck()
+                            is UpdateUi.Available -> showUpdateDialog = true
+                            is UpdateUi.DownloadFailed -> showUpdateDialog = true
+                            is UpdateUi.Ready -> launchUpdateInstaller(ui.release)
+                            UpdateUi.Checking, is UpdateUi.Downloading -> Unit
                         }
                     }
                     .padding(vertical = 4.dp),
@@ -865,13 +901,17 @@ fun SettingsScreen(
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.primary
                     )
-                    val found = latestRelease
-                    val note = updateMessage
-                    val hint = when {
-                        checkingUpdate -> "正在查 GitHub 上的最新版…"
-                        found != null -> "发现新版本 ${found.version}，点击去打开发布页下载"
-                        !note.isNullOrBlank() -> note
-                        else -> "点击检查 GitHub 上有没有新版本"
+                    val hint = when (val ui = updateUi) {
+                        UpdateUi.Idle -> "点击检查 GitHub 上有没有新版本"
+                        UpdateUi.Checking -> "正在查 GitHub 上的最新版…"
+                        is UpdateUi.UpToDate -> "已是最新版（v${ui.version}）"
+                        is UpdateUi.Failed -> ui.message
+                        is UpdateUi.Available -> "发现新版本 ${ui.release.version}，点击查看"
+                        is UpdateUi.Downloading ->
+                            if (ui.percent >= 0) "正在下载 v${ui.release.version}：${ui.percent}%"
+                            else "正在下载 v${ui.release.version}…"
+                        is UpdateUi.Ready -> "v${ui.release.version} 已下载，点击安装"
+                        is UpdateUi.DownloadFailed -> "${ui.message}，点击重试"
                     }
                     Text(
                         text = hint,
@@ -912,6 +952,26 @@ fun SettingsScreen(
     if (showChangelog) {
         ChangelogDialog(onDismiss = { showChangelog = false })
     }
+
+    val dialogRelease = when (val ui = updateUi) {
+        is UpdateUi.Available -> ui.release
+        is UpdateUi.DownloadFailed -> ui.release
+        else -> null
+    }
+    if (showUpdateDialog && dialogRelease != null) {
+        UpdateInstallDialog(
+            release = dialogRelease,
+            onDismiss = { showUpdateDialog = false },
+            onDownload = {
+                showUpdateDialog = false
+                startUpdateDownload(dialogRelease)
+            },
+            onOpenPage = {
+                showUpdateDialog = false
+                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(dialogRelease.pageUrl)))
+            }
+        )
+    }
 }
 
 /**
@@ -922,6 +982,59 @@ fun SettingsScreen(
 private fun installedVersionName(context: Context): String = runCatching {
     context.packageManager.getPackageInfo(context.packageName, 0).versionName
 }.getOrNull().orEmpty()
+
+/** 「关于 → 检查更新」这一行的全部状态（3.4.7 起带应用内下载）。 */
+private sealed interface UpdateUi {
+    data object Idle : UpdateUi
+    data object Checking : UpdateUi
+    data class UpToDate(val version: String) : UpdateUi
+    data class Failed(val message: String) : UpdateUi
+    data class Available(val release: ReleaseInfo) : UpdateUi
+    data class Downloading(val release: ReleaseInfo, val percent: Int) : UpdateUi
+    data class Ready(val release: ReleaseInfo) : UpdateUi
+    data class DownloadFailed(val release: ReleaseInfo, val message: String) : UpdateUi
+}
+
+/** 发现新版本时的弹窗：应用内直接下载安装（校验签名），发布页留作备用。 */
+@Composable
+private fun UpdateInstallDialog(
+    release: ReleaseInfo,
+    onDismiss: () -> Unit,
+    onDownload: () -> Unit,
+    onOpenPage: () -> Unit
+) {
+    val sizeText = if (release.sizeBytes > 0) {
+        "安装包 ${String.format(java.util.Locale.US, "%.1f", release.sizeBytes / 1024.0 / 1024.0)} MB，"
+    } else ""
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("发现新版本 v${release.version}") },
+        text = {
+            Column {
+                Text("${sizeText}建议连 Wi-Fi 下载。下载完成后会打开系统安装界面，安装前会核对安装包签名和本机一致；书架、进度都不受影响。")
+                if (release.apkUrl.isBlank()) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = "这次发布没找到 APK，请到发布页下载。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDownload, enabled = release.apkUrl.isNotBlank()) {
+                Text("下载安装")
+            }
+        },
+        dismissButton = {
+            Row {
+                TextButton(onClick = onOpenPage) { Text("打开发布页") }
+                TextButton(onClick = onDismiss) { Text("取消") }
+            }
+        }
+    )
+}
 
 /**
  * 桌面图标选择格里的一格（3.4.6）：预览图 + 名字，选中画个勾。
@@ -1805,6 +1918,14 @@ private fun ChangelogDialog(onDismiss: () -> Unit) {
                     .heightIn(max = 480.dp)
                     .verticalScroll(rememberScrollState())
             ) {
+                ChangelogSection(
+                    version = "3.4.7",
+                    items = listOf(
+                        "「检查更新」现在能直接下载安装了：发现新版本先弹确认框（显示包大小、提醒连 Wi-Fi），点「下载安装」就在应用内下载，通知栏也能看到进度；下完核对安装包签名和本机一致，再弹出系统安装界面。",
+                        "第一次用会带去开「安装未知应用」权限，授权回来这一行显示「已下载，点击安装」，再点一下就行。",
+                        "弹窗里保留「打开发布页」作备用（GitHub 下载慢或被拦的时候用）；下载失败会写原因，点那一行重试。"
+                    )
+                )
                 ChangelogSection(
                     version = "3.4.6",
                     items = listOf(
