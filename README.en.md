@@ -333,3 +333,7 @@ Windows PowerShell:
 - The local bookshelf and the library work independently: skip sign-in and you read local books only; sign in and both are available.
 - Bookmarks, notes and progress are saved locally and reliably first.
 - No account-level sync between devices for now; import / export covers moving data.
+
+## Acknowledgements
+
+- Thanks to [@codepigai](https://github.com/codepigai) for many rounds of on-device testing and bug reports: a good number of the reproductions and fix verifications came from him trying the same thing over and over.
